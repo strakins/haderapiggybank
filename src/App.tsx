@@ -5,7 +5,6 @@ import { WalletButton } from './components/WalletButton'
 import Dashboard from './components/Dashboard'
 import { ModernHederaService } from './services/ModernHederaService';
 import { PiggyBankAccount } from './types';
-import { FaucetService } from './services/FausetServices'
 
 function HomePage() {
   const currentYear = new Date().getFullYear()
@@ -228,223 +227,319 @@ function AppContent() {
   const [hederaService, setHederaService] = useState<ModernHederaService | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [isRequestingTokens, setIsRequestingTokens] = useState(false)
-  // const [faucetService] = useState(() => new FaucetService('testnet'))
+  const [contractStatus, setContractStatus] = useState<'checking' | 'deployed' | 'not-deployed'>('checking')
 
-  const initializeHedera = () => {
+  const initializeHedera = useCallback(() => {
     if (dAppConnector) {
       const hedera = new ModernHederaService('testnet')
       hedera.setDAppConnector(dAppConnector)
       
-      const contractId = import.meta.env.VITE_CONTRACT_ID
+      const contractId = import.meta.env.VITE_CONTRACT_ID || '0.0.7124176'
       if (contractId) {
         hedera.setContractId(contractId)
+        // Check if contract is deployed
+        checkContractDeployment(hedera)
+      } else {
+        console.warn('VITE_CONTRACT_ID environment variable not set')
+        setContractStatus('not-deployed')
       }
       
       setHederaService(hedera)
     }
+  }, [dAppConnector])
+
+  const checkContractDeployment = async (hedera: ModernHederaService) => {
+    try {
+      const isDeployed = await hedera.isContractDeployed()
+      setContractStatus(isDeployed ? 'deployed' : 'not-deployed')
+      if (!isDeployed) {
+        console.error('Contract is not deployed at the specified address')
+      }
+    } catch (error) {
+      console.error('Error checking contract deployment:', error)
+      setContractStatus('not-deployed')
+    }
   }
 
-  const loadAccountData = useCallback(async (accountId: string) => {
-    if (!hederaService) {
-      console.log('HederaService not initialized');
-      setIsLoading(false); // Ensure loading is false when service not ready
-      return;
+  // FIXED: Improved refresh function with success tracking
+  const refreshAccountData = useCallback(async (): Promise<boolean> => {
+    if (!userAccountId || !hederaService) {
+      console.log('Cannot refresh: missing userAccountId or hederaService')
+      return false
     }
     
     try {
-      console.log('Loading account data for:', accountId);
-      setIsLoading(true);
+      console.log('Refreshing account data...')
+      const accountData = await hederaService.getAccount(userAccountId)
+      
+      if (accountData) {
+        console.log('Account data refreshed successfully:', accountData)
+        setAccount(accountData)
+        return true
+      } else {
+        console.log('No account data found after refresh - account may not exist on contract')
+        setAccount(null)
+        return false
+      }
+    } catch (error) {
+      console.error('Refresh failed:', error)
+      return false
+    }
+  }, [userAccountId, hederaService])
+
+  const loadAccountData = useCallback(async (accountId: string) => {
+    if (!hederaService) {
+      console.log('HederaService not initialized')
+      setIsLoading(false)
+      return
+    }
+    
+    try {
+      console.log('Loading account data for:', accountId)
+      setIsLoading(true)
 
       // Add timeout to prevent infinite loading
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => reject(new Error('Account query timeout after 30 seconds')), 30000)
-      );
+      )
 
-      const accountDataPromise = hederaService.getAccount(accountId);
-      const accountData = await Promise.race([accountDataPromise, timeoutPromise]) as any;
+      const accountDataPromise = hederaService.getAccount(accountId)
+      const accountData = await Promise.race([accountDataPromise, timeoutPromise]) as PiggyBankAccount | null
       
-      console.log('Account data loaded:', accountData);
+      console.log('Account data loaded:', accountData)
       
       if (accountData) {
-        console.log('Updating UI with account data');
-        setAccount(accountData);
+        console.log('Updating UI with account data')
+        setAccount(accountData)
       } else {
-        console.log('No account data returned - account may not exist on contract');
-        setAccount(null);
+        console.log('No account data returned - account may not exist on contract')
+        setAccount(null)
       }
     } catch (error) {
-      console.error('Failed to load account data:', error);
-      setAccount(null);
+      console.error('Failed to load account data:', error)
+      setAccount(null)
+      toast.error('Failed to load account data. Please try again.')
     } finally {
-      console.log('Finishing account data load, setting loading to false');
-      setIsLoading(false);
+      console.log('Finishing account data load, setting loading to false')
+      setIsLoading(false)
     }
   }, [hederaService])
 
- 
-
-
   useEffect(() => {
     initializeHedera()
-  }, [dAppConnector])
+  }, [initializeHedera])
 
   useEffect(() => {
     if (userAccountId && hederaService) {
-      console.log('UserAccount and HederaService ready, loading account data');
-      loadAccountData(userAccountId);
+      console.log('UserAccount and HederaService ready, loading account data')
+      loadAccountData(userAccountId)
     } else if (!userAccountId) {
-      console.log('No user account, resetting states');
-      setAccount(null);
-      setIsLoading(false);
+      console.log('No user account, resetting states')
+      setAccount(null)
+      setIsLoading(false)
     }
   }, [userAccountId, hederaService, loadAccountData])
 
-  const refreshAccountData = async () => {
-    if (userAccountId) {
-      await loadAccountData(userAccountId)
-    }
-  }
-
-  // Simplified transaction handlers
+  // FIXED: Improved deposit handler with proper amount conversion
   const handleDeposit = async (amount: number) => {
     if (!hederaService || !userAccountId) {
       toast.error('Wallet not connected')
       return
     }
 
+    if (contractStatus !== 'deployed') {
+      toast.error('Smart contract not deployed. Please check contract configuration.')
+      return
+    }
+
     try {
       setIsLoading(true)
-      const hbarAmount = Math.floor(amount * 100000000) // Convert HBAR to tinybars
+      
+      // Convert HBAR to tinybars (1 HBAR = 100,000,000 tinybars)
+      const hbarAmount = Math.floor(amount * 100000000)
+      
+      console.log('Depositing:', {
+        hbarAmount,
+        tinybars: hbarAmount,
+        originalAmount: amount
+      })
+
       await hederaService.deposit(hbarAmount, userAccountId)
       
       toast.success('Deposit transaction submitted!')
-      // Refresh immediately, then again after 3 seconds, then after 8 seconds
+      
+      // Enhanced refresh strategy
       await refreshAccountData()
-      setTimeout(() => refreshAccountData(), 3000)
-      setTimeout(() => refreshAccountData(), 8000)
+      
+      // Multiple refreshes to account for blockchain finality
+      const refreshInterval = setInterval(async () => {
+        const success = await refreshAccountData()
+        if (success) {
+          clearInterval(refreshInterval)
+          toast.success('Deposit confirmed! Balance updated.')
+        }
+      }, 3000)
+      
+      // Fallback refresh
+      setTimeout(() => {
+        refreshAccountData()
+        clearInterval(refreshInterval)
+      }, 15000)
+
     } catch (error) {
       console.error('Deposit failed:', error)
-      toast.error('Deposit failed. Please try again.')
+      toast.error(`Deposit failed: ${error instanceof Error ? error.message : 'Unknown error'}`)
     } finally {
       setIsLoading(false)
     }
   }
 
+  // FIXED: Improved stake handler with better error handling
   const handleStake = async (amount: number, withdrawalDate: Date) => {
     if (!hederaService || !userAccountId) {
       toast.error('Wallet not connected')
       return
     }
 
-    try {
-      setIsLoading(true)
-      const hbarAmount = Math.floor(amount * 100000000)
-      await hederaService.stake(hbarAmount, withdrawalDate, userAccountId)
-      
-      toast.success('Stake transaction submitted!')
-      // Refresh immediately, then again after 3 seconds, then after 8 seconds
-      await refreshAccountData()
-      setTimeout(() => refreshAccountData(), 3000)
-      setTimeout(() => refreshAccountData(), 8000)
-    } catch (error) {
-      console.error('Stake failed:', error)
-      toast.error('Stake failed. Please try again.')
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
-  const handleWithdraw = async (amount: number) => {
-    if (!hederaService || !userAccountId) {
-      toast.error('Wallet not connected')
+    if (contractStatus !== 'deployed') {
+      toast.error('Smart contract not deployed. Please check contract configuration.')
       return
     }
 
     try {
       setIsLoading(true)
       const hbarAmount = Math.floor(amount * 100000000)
-      await hederaService.withdraw(hbarAmount, userAccountId)
       
-      toast.success('Withdrawal transaction submitted!')
-      // Refresh immediately, then again after 3 seconds, then after 8 seconds
+      console.log('Staking:', {
+        hbarAmount,
+        withdrawalDate: withdrawalDate.toISOString()
+      })
+
+      await hederaService.stake(hbarAmount, withdrawalDate, userAccountId)
+      
+      toast.success('Stake transaction submitted!')
+      
+      // Enhanced refresh strategy
       await refreshAccountData()
-      setTimeout(() => refreshAccountData(), 3000)
-      setTimeout(() => refreshAccountData(), 8000)
+      
+      const refreshInterval = setInterval(async () => {
+        const success = await refreshAccountData()
+        if (success) {
+          clearInterval(refreshInterval)
+          toast.success('Stake confirmed! Balance updated.')
+        }
+      }, 3000)
+      
+      setTimeout(() => {
+        refreshAccountData()
+        clearInterval(refreshInterval)
+      }, 15000)
+      
     } catch (error) {
-      console.error('Withdrawal failed:', error)
-      toast.error('Withdrawal failed. Please try again.')
+      console.error('Stake failed:', error)
+      toast.error(`Stake failed: ${error instanceof Error ? error.message : 'Unknown error'}`)
     } finally {
       setIsLoading(false)
     }
   }
 
-//  const handleRequestTestTokens = async () => {
-//     if (!userAccountId) {
-//       toast.error('Wallet not connected')
-//       return
-//     }
+  // FIXED: Improved withdraw handler
+  const handleWithdraw = async (amount: number) => {
+    if (!hederaService || !userAccountId) {
+      toast.error('Wallet not connected')
+      return
+    }
 
-//     try {
-//       setIsRequestingTokens(true)
-//       const result = await faucetService.requestTestTokens(userAccountId)
+    if (contractStatus !== 'deployed') {
+      toast.error('Smart contract not deployed. Please check contract configuration.')
+      return
+    }
+
+    try {
+      setIsLoading(true)
+      const hbarAmount = Math.floor(amount * 100000000)
       
-//       if (result.success) {
-//         toast.success(result.message)
-//         // Refresh balance after a delay to account for transaction processing
-//         setTimeout(() => {
-//           if (userAccountId) {
-//             loadAccountData(userAccountId)
-//           }
-//         }, 5000)
-//       } else {
-//         toast.error(result.message)
-//       }
-//     } catch (error) {
-//       console.error('Token request failed:', error)
-//       toast.error('Failed to request test tokens. Please try again.')
-//     } finally {
-//       setIsRequestingTokens(false)
-//     }
-//   } 
+      console.log('Withdrawing:', { hbarAmount })
 
-// Update your handleRequestTestTokens function in AppContent
-const handleRequestTestTokens = async () => {
-  if (!userAccountId) {
-    toast.error('Wallet not connected');
-    return;
+      await hederaService.withdraw(hbarAmount, userAccountId)
+      
+      toast.success('Withdrawal transaction submitted!')
+      
+      await refreshAccountData()
+      
+      const refreshInterval = setInterval(async () => {
+        const success = await refreshAccountData()
+        if (success) {
+          clearInterval(refreshInterval)
+          toast.success('Withdrawal confirmed! Balance updated.')
+        }
+      }, 3000)
+      
+      setTimeout(() => {
+        refreshAccountData()
+        clearInterval(refreshInterval)
+      }, 15000)
+      
+    } catch (error) {
+      console.error('Withdrawal failed:', error)
+      toast.error(`Withdrawal failed: ${error instanceof Error ? error.message : 'Unknown error'}`)
+    } finally {
+      setIsLoading(false)
+    }
   }
 
-  try {
-    setIsRequestingTokens(true);
-    
-    // Option A: Redirect to Hedera Portal Faucet
-    window.open(`https://portal.hedera.com/?network=testnet&accountId=${userAccountId}`, '_blank');
-    
-    // Option B: Redirect to HashPack Faucet
-    // window.open(`https://testnet.faucet.hashpack.app/`, '_blank');
-    
-    toast.success('Opening testnet faucet... Please complete the request in the new tab.');
-    
-    // Auto-refresh balance after 30 seconds
-    setTimeout(() => {
-      if (userAccountId) {
-        loadAccountData(userAccountId);
-        toast.success('Balance refreshed. Check if test tokens arrived!');
-      }
-    }, 30000);
-    
-  } catch (error) {
-    console.error('Faucet request failed:', error);
-    toast.error('Failed to open faucet. Please visit portal.hedera.com manually.');
-  } finally {
-    setIsRequestingTokens(false);
+  const handleRequestTestTokens = async () => {
+    if (!userAccountId) {
+      toast.error('Wallet not connected')
+      return
+    }
+
+    try {
+      setIsRequestingTokens(true)
+      
+      // Redirect to Hedera Portal Faucet
+      window.open(`https://portal.hedera.com/?network=testnet&accountId=${userAccountId}`, '_blank')
+      
+      toast.success('Opening testnet faucet... Please complete the request in the new tab.')
+      
+      // Auto-refresh balance after 30 seconds
+      setTimeout(() => {
+        if (userAccountId) {
+          refreshAccountData()
+          toast.success('Balance refreshed. Check if test tokens arrived!')
+        }
+      }, 30000)
+      
+    } catch (error) {
+      console.error('Faucet request failed:', error)
+      toast.error('Failed to open faucet. Please visit portal.hedera.com manually.')
+    } finally {
+      setIsRequestingTokens(false)
+    }
   }
-};
+
+  // Show contract status warning
+  const renderContractStatus = () => {
+    if (contractStatus === 'not-deployed') {
+      return (
+        <div className="contract-warning animate-in">
+          <div className="warning-content">
+            <div className="warning-info">
+              <h3>⚠️ Contract Not Deployed</h3>
+              <p>
+                The smart contract is not deployed at the specified address. 
+                Please check your VITE_CONTRACT_ID environment variable.
+              </p>
+            </div>
+          </div>
+        </div>
+      )
+    }
+    return null
+  }
 
   if (!userAccountId) {
-    return (
-      <HomePage />
-    )
+    return <HomePage />
   }
 
   return (
@@ -464,13 +559,16 @@ const handleRequestTestTokens = async () => {
       
       <main className="main dashboard-main">
         <div className="container">
-          {/* New Feature of fuacet req */}
+          {/* Contract Status Warning */}
+          {renderContractStatus()}
+
+          {/* Faucet Banner */}
           <div className="faucet-banner animate-in">
             <div className="faucet-content">
               <div className="faucet-info">
                 <h3>🎁 Get Test Tokens</h3>
                 <p>
-                  Need HBAR to test PiggyBank? Get 100 test HBAR for free to start staking and exploring the platform.
+                  Need HBAR to test PiggyBank? Get test HBAR for free to start staking and exploring the platform.
                 </p>
               </div>
               <button
@@ -478,10 +576,12 @@ const handleRequestTestTokens = async () => {
                 onClick={handleRequestTestTokens}
                 disabled={isRequestingTokens}
               >
-                {isRequestingTokens ? 'Requesting...' : 'Get 100 HBAR Test Tokens'}
+                {isRequestingTokens ? 'Requesting...' : 'Get Test HBAR'}
               </button>
             </div>
           </div>
+
+          {/* Dashboard */}
           <Dashboard
             account={account}
             userAccountId={userAccountId}

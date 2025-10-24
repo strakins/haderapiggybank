@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { PiggyBankAccount } from '../types'
+import toast from 'react-hot-toast'
 
 interface DashboardProps {
   account: PiggyBankAccount | null 
@@ -26,54 +27,67 @@ const Dashboard: React.FC<DashboardProps> = ({
   const [withdrawalDate, setWithdrawalDate] = useState('')
 
   const formatHbar = (tinybars: number) => {
-    return (tinybars / 100000000).toFixed(8) + ' HBAR'
-  }
+    if (!tinybars || isNaN(tinybars)) return '0.00000000 HBAR';
+    const hbars = tinybars / 100000000;
+    return hbars.toFixed(8) + ' HBAR';
+  };
 
-  const totalBalance = account ? account.balance + account.stakedBalance : 0
-  const availableBalance = account ? account.balance : 0
-  const stakedBalance = account ? account.stakedBalance : 0
+  const totalBalance = account ? account.balance + account.stakedBalance : 0;
+  const availableBalance = account ? account.balance : 0;
+  const stakedBalance = account ? account.stakedBalance : 0;
 
   const handleDeposit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const amount = parseFloat(depositAmount)
-    if (!amount || amount <= 0) {
-      alert('Please enter a valid deposit amount')
-      return
+    e.preventDefault();
+    const amount = parseFloat(depositAmount);
+    
+    if (isNaN(amount) || amount <= 0) {
+      toast.error('Please enter a valid deposit amount');
+      return;
     }
     
-    await onDeposit(amount)
-    setDepositAmount('')
-  }
+    if (amount < 0.00000001) {
+      toast.error('Minimum deposit is 0.00000001 HBAR');
+      return;
+    }
+    
+    await onDeposit(amount);
+    setDepositAmount('');
+  };
+
+
 
   const handleStake = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const amount = parseFloat(stakeAmount)
-    if (!amount || amount <= 0) {
-      alert('Please enter a valid stake amount')
-      return
+    e.preventDefault();
+    const amount = parseFloat(stakeAmount);
+    
+    if (isNaN(amount) || amount <= 0) {
+      toast.error('Please enter a valid stake amount');
+      return;
     }
     
     if (!withdrawalDate) {
-      alert('Please select a withdrawal date')
-      return
+      toast.error('Please select a withdrawal date');
+      return;
     }
 
-    const date = new Date(withdrawalDate)
+    const date = new Date(withdrawalDate);
     if (date <= new Date()) {
-      alert('Withdrawal date must be in the future')
-      return
+      toast.error('Withdrawal date must be in the future');
+      return;
     }
 
-    const availableBalanceHbar = availableBalance / 100000000
+    // Convert available balance from tinybars to HBAR for comparison
+    const availableBalanceHbar = availableBalance / 100000000;
     if (amount > availableBalanceHbar) {
-      alert('Insufficient available balance')
-      return
+      toast.error(`Insufficient available balance. You have ${formatHbar(availableBalance)}`);
+      return;
     }
 
-    await onStake(amount, date)
-    setStakeAmount('')
-    setWithdrawalDate('')
-  }
+    await onStake(amount, date);
+    setStakeAmount('');
+    setWithdrawalDate('');
+  };
+
 
   const handleWithdraw = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -103,6 +117,13 @@ const Dashboard: React.FC<DashboardProps> = ({
     <div className="dashboard">
       <div className="dashboard-header">
         <h2>Your PiggyBank Dashboard</h2>
+        
+        {/* FIXED: Added connection status */}
+        <div className="connection-status">
+          <span className={`status-indicator ${account ? 'connected' : 'disconnected'}`}></span>
+          {account ? 'Connected to Contract' : 'Not Registered - Make First Deposit'}
+        </div>
+
         <div className="account-summary">
           <div className="summary-card">
             <h3>Total Balance</h3>
@@ -111,21 +132,24 @@ const Dashboard: React.FC<DashboardProps> = ({
           <div className="summary-card">
             <h3>Available Balance</h3>
             <p className="balance">{formatHbar(availableBalance)}</p>
+            <small>For deposits and withdrawals</small>
           </div>
           <div className="summary-card">
             <h3>Staked Amount</h3>
             <p className="balance">{formatHbar(stakedBalance)}</p>
+            <small>Currently staked</small>
           </div>
         </div>
+
         <button 
           onClick={onRefreshAccount}
           disabled={isLoading}
-          className="btn btn-secondary"
-          style={{ marginTop: '1rem' }}
+          className="btn btn-secondary refresh-btn"
         >
-          {isLoading ? 'Loading...' : 'Refresh Account'}
+          {isLoading ? 'Refreshing...' : 'Refresh Balances'}
         </button>
       </div>
+
 
       <div className="dashboard-content">
         <div className="actions-section">

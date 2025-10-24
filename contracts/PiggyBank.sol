@@ -23,7 +23,7 @@ contract PiggyBank {
     mapping(address => Account) public accounts;
     mapping(address => StakeInfo[]) public stakes;
     
-    uint256 public constant PENALTY_RATE = 5; // 0.05% = 5 basis points out of 10000
+    uint256 public constant PENALTY_RATE = 5;
     uint256 public constant BASIS_POINTS = 10000;
     
     address public owner;
@@ -35,6 +35,7 @@ contract PiggyBank {
     event Stake(address indexed account, uint256 amount, uint256 withdrawalDate, uint256 timestamp);
     event Withdraw(address indexed account, uint256 amount, uint256 penalty, uint256 timestamp);
     event EmergencyWithdraw(address indexed account, uint256 amount, uint256 penalty, uint256 timestamp);
+    event AccountCreated(address indexed account);
     
     modifier onlyOwner() {
         require(msg.sender == owner, "Only owner can call this function");
@@ -54,16 +55,25 @@ contract PiggyBank {
         require(msg.value > 0, "Deposit amount must be greater than 0");
         
         if (!accounts[msg.sender].exists) {
-            accounts[msg.sender].exists = true;
+            accounts[msg.sender] = Account({
+                balance: msg.value,
+                stakedBalance: 0,
+                withdrawalDate: 0,
+                lastDepositDate: block.timestamp,
+                totalDeposits: msg.value,
+                totalWithdrawals: 0,
+                penaltiesPaid: 0,
+                exists: true
+            });
+            emit AccountCreated(msg.sender);
+        } else {
+            Account storage account = accounts[msg.sender];
+            account.balance += msg.value;
+            account.totalDeposits += msg.value;
+            account.lastDepositDate = block.timestamp;
         }
         
-        Account storage account = accounts[msg.sender];
-        account.balance += msg.value;
-        account.totalDeposits += msg.value;
-        account.lastDepositDate = block.timestamp;
-        
         totalDeposits += msg.value;
-        
         emit Deposit(msg.sender, msg.value, block.timestamp);
     }
     
@@ -97,7 +107,6 @@ contract PiggyBank {
         totalWithdrawals += amount;
         
         payable(msg.sender).transfer(amount);
-        
         emit Withdraw(msg.sender, amount, 0, block.timestamp);
     }
     
@@ -110,7 +119,6 @@ contract PiggyBank {
         uint256 amount = stakeInfo.amount;
         uint256 penalty = 0;
         
-        // Check if withdrawing before the withdrawal date
         if (block.timestamp < stakeInfo.withdrawalDate) {
             penalty = (amount * PENALTY_RATE) / BASIS_POINTS;
             amount -= penalty;
@@ -122,11 +130,9 @@ contract PiggyBank {
         stakeInfo.isActive = false;
         accounts[msg.sender].stakedBalance -= stakeInfo.amount;
         accounts[msg.sender].totalWithdrawals += amount;
-        
         totalWithdrawals += amount;
         
         payable(msg.sender).transfer(amount);
-        
         emit Withdraw(msg.sender, amount, penalty, block.timestamp);
     }
     
@@ -138,7 +144,6 @@ contract PiggyBank {
         uint256 penalty = (totalAmount * PENALTY_RATE) / BASIS_POINTS;
         uint256 withdrawAmount = totalAmount - penalty;
         
-        // Deactivate all stakes
         for (uint i = 0; i < stakes[msg.sender].length; i++) {
             stakes[msg.sender][i].isActive = false;
         }
@@ -152,41 +157,40 @@ contract PiggyBank {
         totalPenalties += penalty;
         
         payable(msg.sender).transfer(withdrawAmount);
-        
         emit EmergencyWithdraw(msg.sender, withdrawAmount, penalty, block.timestamp);
     }
     
-    function getAccount(address accountAddress) external view returns (Account memory) {
-        return accounts[accountAddress];
+    function getAccount(address accountAddress) external view returns (
+        uint256 balance,
+        uint256 stakedBalance,
+        uint256 withdrawalDate,
+        uint256 lastDepositDate,
+        uint256 totalDeposits,
+        uint256 totalWithdrawals,
+        uint256 penaltiesPaid,
+        bool exists
+    ) {
+        Account memory account = accounts[accountAddress];
+        return (
+            account.balance,
+            account.stakedBalance,
+            account.withdrawalDate,
+            account.lastDepositDate,
+            account.totalDeposits,
+            account.totalWithdrawals,
+            account.penaltiesPaid,
+            account.exists
+        );
     }
     
-    function getStakes(address accountAddress) external view returns (StakeInfo[] memory) {
-        return stakes[accountAddress];
-    }
-    
-    function getActiveStakes(address accountAddress) external view returns (StakeInfo[] memory) {
-        StakeInfo[] memory allStakes = stakes[accountAddress];
-        uint256 activeCount = 0;
-        
-        // Count active stakes
-        for (uint i = 0; i < allStakes.length; i++) {
-            if (allStakes[i].isActive) {
-                activeCount++;
+    function getActiveStakesCount(address accountAddress) external view returns (uint256) {
+        uint256 count = 0;
+        for (uint i = 0; i < stakes[accountAddress].length; i++) {
+            if (stakes[accountAddress][i].isActive) {
+                count++;
             }
         }
-        
-        // Create array of active stakes
-        StakeInfo[] memory activeStakes = new StakeInfo[](activeCount);
-        uint256 index = 0;
-        
-        for (uint i = 0; i < allStakes.length; i++) {
-            if (allStakes[i].isActive) {
-                activeStakes[index] = allStakes[i];
-                index++;
-            }
-        }
-        
-        return activeStakes;
+        return count;
     }
     
     function calculatePenalty(uint256 amount) external pure returns (uint256) {
@@ -197,11 +201,9 @@ contract PiggyBank {
         return address(this).balance;
     }
     
-    // Owner functions
     function withdrawPenalties() external onlyOwner {
         uint256 penaltyAmount = totalPenalties;
         require(penaltyAmount > 0, "No penalties to withdraw");
-        
         totalPenalties = 0;
         payable(owner).transfer(penaltyAmount);
     }
